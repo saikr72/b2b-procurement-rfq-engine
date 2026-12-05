@@ -1,0 +1,26 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      BUYER_PASSWORD: fixture-buyer-password
+      SUMMIT_PASSWORD: fixture-summit-password
+      HARBOR_PASSWORD: fixture-harbor-password
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.18.0
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npx --no-install playwright-core install --with-deps chromium
+      - run: docker compose up --build --wait
+      - run: node scripts/browser-smoke.mjs
+      - if: always()
+        run: docker compose down

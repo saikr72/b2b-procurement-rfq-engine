@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    environment:
+      BUYER_PASSWORD: ${BUYER_PASSWORD:?Set BUYER_PASSWORD in .env}
+      SUMMIT_PASSWORD: ${SUMMIT_PASSWORD:?Set SUMMIT_PASSWORD in .env}
+      HARBOR_PASSWORD: ${HARBOR_PASSWORD:?Set HARBOR_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8082}:8082"
+    volumes:
+      - procurement:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8082/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+volumes:
+  procurement:

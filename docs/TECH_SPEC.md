@@ -1,0 +1,3 @@
+# Technical specification
+
+GET /health reports database readiness. Authenticated GET /api/workspace returns the caller's role and scoped requests. POST /api/rfqs creates a draft. POST /api/rfqs/{id}/{publish,close,quote,award} applies an action. Encode the account password with encodeURIComponent as the bearer value. JSON request bodies are capped at 12 KiB. Draft payloads contain title, specification and quantity. Quote payloads contain decimal USD price as a string and integer lead_days. Award payloads contain supplier_id from an existing quote. Currency is converted to integer cents and multiplied by unit quantity without floating-point pricing.
