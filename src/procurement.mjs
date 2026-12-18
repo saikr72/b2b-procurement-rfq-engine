@@ -56,6 +56,23 @@ export function openDatabase(path) {
       INSERT INTO quotes VALUES (1, 'summit', 850, 7), (1, 'harbor', 790, 11);
       PRAGMA user_version = 1;`);
     });
+    transaction(db, () => {
+      const version = db.prepare('PRAGMA user_version').get().user_version;
+      if (version === 2) return;
+      if (version !== 1) throw new Error('Unsupported database version.');
+      db.exec(`CREATE TABLE audit_events (
+        id INTEGER PRIMARY KEY,
+        rfq_id INTEGER NOT NULL REFERENCES rfqs(id),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        actor TEXT NOT NULL, event TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details))
+      );
+      CREATE INDEX audit_by_request ON audit_events(rfq_id, id);
+      CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'Audit events are append-only'); END;
+      CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'Audit events are append-only'); END;
+      PRAGMA user_version = 2;`);
+    });
     return db;
   } catch (error) {
     db.close();
@@ -87,6 +104,11 @@ export function unitCents(value) {
 }
 
 export function makeProcurement(db) {
+  const append = db.prepare('INSERT INTO audit_events (rfq_id, actor, event, details) VALUES (?, ?, ?, ?)');
+  const events = db.prepare('SELECT * FROM audit_events WHERE rfq_id = ? ORDER BY id DESC');
+  function record(actor, id, event, details = {}) {
+    append.run(id, actor.id, event, JSON.stringify(details));
+  }
   const all = db.prepare('SELECT * FROM rfqs ORDER BY id DESC');
   const find = db.prepare('SELECT * FROM rfqs WHERE id = ?');
   const bids = db.prepare('SELECT supplier_id, unit_cents, lead_days FROM quotes WHERE rfq_id = ? ORDER BY unit_cents, lead_days, supplier_id');
@@ -126,11 +148,24 @@ export function makeProcurement(db) {
 
   return {
     workspace,
+    history(actor, id) {
+      requireRole(actor, 'buyer');
+      get(id);
+      return events.all(id).map(row => ({ ...row, details: JSON.parse(row.details) }));
+    },
+    recordAI(actor, id, event, details) {
+      requireRole(actor, 'buyer');
+      record(actor, id, event, details);
+    },
     create(actor, payload) {
       requireRole(actor, 'buyer');
-      return create.get(text(payload?.title, 3, 100, 'Title'),
-        text(payload?.specification, 5, 1500, 'Specification'),
-        integer(payload?.quantity, 1, 100000, 'Quantity'));
+      return transaction(db, () => {
+        const row = create.get(text(payload?.title, 3, 100, 'Title'),
+          text(payload?.specification, 5, 1500, 'Specification'),
+          integer(payload?.quantity, 1, 100000, 'Quantity'));
+        record(actor, row.id, 'Request created');
+        return row;
+      });
     },
     transition(actor, id, action, payload) {
       requireRole(actor, 'buyer');
@@ -143,6 +178,10 @@ export function makeProcurement(db) {
           throw new ApiError(400, 'Select a supplier with a valid quote.');
         }
         setStatus.run(next[1], supplier, id);
+        if (supplier) {
+          const reason = payload.reason == null ? '' : text(payload.reason, 0, 500, 'Award rationale');
+          record(actor, id, 'Award confirmed', { quote: ownBid.get(id, supplier), reason });
+        } else record(actor, id, action === 'publish' ? 'Request published' : 'Quoting closed');
       });
     },
     quote(actor, id, payload) {
@@ -151,7 +190,9 @@ export function makeProcurement(db) {
         const rfq = get(id);
         if (rfq.status === 'draft') throw new ApiError(404, 'Request not found.');
         if (rfq.status !== 'open') throw new ApiError(409, 'Quote submissions are closed.');
+        const previous = ownBid.get(id, actor.id);
         upsert.run(id, actor.id, unitCents(payload?.price), integer(payload?.lead_days, 1, 365, 'Lead time'));
+        record(actor, id, previous ? 'Quote revised' : 'Quote submitted', { quote: ownBid.get(id, actor.id), previous });
       });
     },
   };

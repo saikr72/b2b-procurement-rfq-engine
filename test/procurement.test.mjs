@@ -17,7 +17,7 @@ test('SQLite seeds price-ordered buyer quotes and supplier-isolated views', () =
   const db = openDatabase(':memory:');
   try {
     const engine = makeProcurement(db);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
     const buyer = engine.workspace(actors[0]).rfqs[0];
     assert.deepEqual(buyer.quotes.map(quote => [quote.supplier_id, quote.total_cents]), [['harbor', 94800], ['summit', 102000]]);
     for (const supplier of actors.slice(1)) {
@@ -34,7 +34,9 @@ test('HTTP lifecycle enforces role, isolation, transitions and a single winning 
   const db = openDatabase(':memory:');
   const environment = { BUYER_PASSWORD: 'test buyer password', SUMMIT_PASSWORD: 'test summit password', HARBOR_PASSWORD: 'test harbor password' };
   assert.throws(() => createHandler({ db, environment: { ...environment, HARBOR_PASSWORD: environment.BUYER_PASSWORD } }), /different password/);
-  const server = createServer(createHandler({ db, environment, log() {} }));
+  const send = async () => Response.json({ status: 'completed', output: [{ type: 'message',
+    content: [{ type: 'output_text', text: 'Synthetic advice' }] }] });
+  const server = createServer(createHandler({ db, environment, send, log() {} }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -71,13 +73,37 @@ test('HTTP lifecycle enforces role, isolation, transitions and a single winning 
   assert.equal((await action('quote', harbor, { price: '2.11', lead_days: 2 })).status, 200);
   assert.deepEqual((await read(summit)).quotes.map(quote => quote.supplier_id), ['summit']);
   assert.deepEqual((await read(buyer)).quotes.map(quote => quote.total_cents), [1990, 2110]);
+  const draftEmail = { supplier_id: 'summit', goal: 'price' };
+  assert.equal((await action('draft-email', buyer, draftEmail)).status, 409);
+  assert.equal((await action('brief', buyer)).status, 409);
   assert.equal((await action('close', buyer)).status, 200);
+  assert.equal((await action('brief', summit)).status, 403);
+  assert.equal((await action('brief', buyer)).status, 503);
+  assert.equal((await action('draft-email', summit, draftEmail)).status, 403);
+  assert.equal((await action('draft-email', buyer, { ...draftEmail, supplier_id: 'unknown' })).status, 400);
+  assert.equal((await action('draft-email', buyer, { ...draftEmail, goal: 'custom' })).status, 400);
+  assert.equal((await action('draft-email', buyer, draftEmail)).status, 503);
+  environment.OPENAI_API_KEY = 'synthetic-key';
+  assert.equal((await action('brief', buyer)).status, 200);
+  assert.equal((await action('draft-email', buyer, draftEmail)).status, 200);
   assert.equal((await action('quote', summit, { price: '1.90', lead_days: 4 })).status, 409);
   assert.equal((await action('award', buyer, { supplier_id: 'unknown' })).status, 400);
   const awards = await Promise.all(['summit', 'harbor'].map(supplier_id => action('award', buyer, { supplier_id })));
   assert.deepEqual(awards.map(response => response.status).sort(), [200, 409]);
   const winner = (await read(buyer)).awarded_supplier;
+  assert.equal((await action('draft-email', buyer, draftEmail)).status, 409);
   assert.equal((await read(summit)).awarded_to_you, winner === 'summit');
   assert.equal((await read(harbor)).awarded_to_you, winner === 'harbor');
   assert.equal('awarded_supplier' in await read(harbor), false);
+  const path = 'rfqs/' + id + '/history';
+  assert.equal((await request(path, summit)).status, 403);
+  assert.equal((await request(path, buyer, {})).status, 405);
+  const events = await (await request(path, buyer)).json();
+  assert.equal(events.filter(e => e.event === 'Award confirmed').length, 1);
+  assert.equal(events[0].details.quote.supplier_id, winner);
+  assert.equal(events.find(e => e.event === 'Quote revised').details.previous.unit_cents, 250);
+  assert.equal(events.find(e => e.event === 'AI brief generated').details.brief, 'Synthetic advice');
+  assert.equal(events.filter(e => e.details.status === 503).length, 2);
+  assert.equal(JSON.stringify(events).includes('synthetic-key'), false);
+  assert.equal(JSON.stringify(events.find(e => e.event === 'AI email draft generated')).includes('Synthetic advice'), false);
 });

@@ -2,6 +2,7 @@ services:
   app:
     build: .
     environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       BUYER_PASSWORD: ${BUYER_PASSWORD:?Set BUYER_PASSWORD in .env}
       SUMMIT_PASSWORD: ${SUMMIT_PASSWORD:?Set SUMMIT_PASSWORD in .env}
       HARBOR_PASSWORD: ${HARBOR_PASSWORD:?Set HARBOR_PASSWORD in .env}
